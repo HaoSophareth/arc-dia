@@ -1,4 +1,5 @@
 #import "StdPatch/StdPatch.h"
+#import <objc/runtime.h>
 
 // Arc Sidebar: with Hide Toolbar on, puts back / forward / reload, the address and an extensions button
 // in a row under the sidebar header, like Arc. The real toolbar stays (hidden) and does the actual work.
@@ -218,6 +219,41 @@ static DPArcButton *DPMakeButton(NSString *symbol, NSString *label, id target, S
 - (void)doReload:(id)sender { DPClickToolbar(self.window, @"Reload this page", @"r"); }
 @end
 
+// Arc opens the address editor where the address is: when the command bar opens from the pill, pin it to the pill's
+// top-left instead of the middle of the window. ⌘T and New still open it in the middle.
+static __weak NSView *DPClickedPill, *DPAnchoredOverlay;
+static CFTimeInterval DPPillClickedAt;
+
+static void DPNotePillClick(NSView *pill) {
+    DPClickedPill = pill;
+    DPPillClickedAt = CACurrentMediaTime();
+    DPAnchoredOverlay = nil;
+}
+
+static NSRect DPOverlay_frameForPanelSize(NSView *self, SEL _cmd, NSSize size) {
+    NSRect frame = DPCallOriginal(DPOverlay_frameForPanelSize, self, size);
+    if (!DPArcSidebar.on) return frame;
+    NSView *pill = DPClickedPill;
+    if (self != DPAnchoredOverlay) {
+        BOOL fresh = CACurrentMediaTime() - DPPillClickedAt < 1.5;
+        if (!fresh || !pill || pill.window != self.window || !self.superview) return frame;
+        DPAnchoredOverlay = self;
+    }
+    if (!pill || pill.window != self.window || pill.hiddenOrHasHiddenAncestor) return frame;
+    NSRect r = [self convertRect:pill.bounds fromView:pill];
+    CGFloat x = NSMinX(r) - 6;
+    CGFloat y = self.isFlipped ? NSMinY(r) - 6 : NSMaxY(r) + 6 - size.height;
+    NSRect inside = NSInsetRect(self.bounds, 8, 8);
+    x = MAX(MIN(x, NSMaxX(inside) - size.width), NSMinX(inside));
+    y = MAX(MIN(y, NSMaxY(inside) - size.height), NSMinY(inside));
+    return NSMakeRect(round(x), round(y), size.width, size.height);
+}
+
+static void DPOverlay_viewDidMoveToSuperview(NSView *self, SEL _cmd) {
+    DPCallOriginal(DPOverlay_viewDidMoveToSuperview, self);
+    if (!self.superview && self == DPAnchoredOverlay) DPAnchoredOverlay = nil;
+}
+
 // The address pill under the header, with copy link and extensions inside it.
 @interface DPArcRow : NSView
 @property (nonatomic, strong) DPArcButton *linkButton, *extensions;
@@ -231,7 +267,11 @@ static DPArcButton *DPMakeButton(NSString *symbol, NSString *label, id target, S
     if (!(self = [super initWithFrame:NSZeroRect])) return nil;
     _pill = [DPArcPill new];
     __weak DPArcRow *weakSelf = self;
-    _pill.onClick = ^{ if (weakSelf.window) DPFocusAddress(weakSelf.window); };
+    _pill.onClick = ^{
+        if (!weakSelf.window) return;
+        DPNotePillClick(weakSelf.pill);
+        DPFocusAddress(weakSelf.window);
+    };
     _linkButton = DPMakeButton(@"link", @"Copy link", self, @selector(copyLink:), 12);
     _extensions = DPMakeButton(@"puzzlepiece.extension", @"Extensions", self, @selector(showExtensions:), 12);
     [self addSubview:_pill];
@@ -328,8 +368,61 @@ static void DPApplyCorners(void) {
 }
 
 // The sidebar sliding in or out moves or hides its root view: follow it at once rather than on the next refresh.
+// In full screen Dia slides the sidebar out when the pointer reaches the top of the screen (where the menu bar drops
+// down). Arc only does that at the left edge: keep it hidden until the pointer gets there, or until Dia closes it.
+static __weak NSView *DPHeldSidebar;
+static NSTimer *DPHoldTimer;
+
+static NSView *DPFloatingOf(NSView *root) {
+    for (NSView *v = root.superview; v; v = v.superview) if (DPIsKind(v, DPDiaFloatingSidebar)) return v;
+    return nil;
+}
+
+static void DPReleaseSidebar(void) {
+    NSView *held = DPHeldSidebar;
+    DPHeldSidebar = nil;
+    if (held && DPGet(held, &DPWeHidKey)) { DPSet(held, &DPWeHidKey, nil); held.hidden = NO; }
+    [DPHoldTimer invalidate];
+    DPHoldTimer = nil;
+}
+
+static void DPCheckTopReveal(NSView *floating) {
+    NSWindow *window = floating.window;
+    if (!DPArcSidebar.on || !floating || !(window.styleMask & NSWindowStyleMaskFullScreen)) return;
+    NSPoint mouse = NSEvent.mouseLocation;
+    if (mouse.x - NSMinX(window.screen.frame) < 40) return;  // At the left edge: that's how it should open.
+    if (DPHeldSidebar && DPHeldSidebar != floating) DPReleaseSidebar();
+    if (!floating.hidden) { DPSet(floating, &DPWeHidKey, @YES); floating.hidden = YES; }
+    DPHeldSidebar = floating;
+    __block BOOL wasOut = NO;
+    [DPHoldTimer invalidate];
+    DPHoldTimer = [NSTimer scheduledTimerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) {
+        NSView *held = DPHeldSidebar;
+        if (!held || !held.window || !DPArcSidebar.on) return DPReleaseSidebar();
+        CGFloat right = NSMaxX([held convertRect:held.bounds toView:nil]);
+        // Dia put it away again (it slides in from off-screen, so only count that once it was out).
+        if (right > 100) wasOut = YES;
+        else if (wasOut && right <= 1) return DPReleaseSidebar();
+        if (NSEvent.mouseLocation.x - NSMinX(held.window.screen.frame) < 3) DPReleaseSidebar();  // Pointer reached the left edge.
+    }];
+}
+
+// Dia shows the sidebar again a moment after it slides in, so keep it hidden while we hold it.
+static void DPFloat_setHidden(NSView *self, SEL _cmd, BOOL hidden) {
+    if (!hidden && self == DPHeldSidebar) hidden = YES;
+    DPCallOriginal(DPFloat_setHidden, self, hidden);
+}
+
+static void DPFloat_setFrame(NSView *self, SEL _cmd, NSRect frame) {
+    NSRect was = self.frame;
+    DPCallOriginal(DPFloat_setFrame, self, frame);
+    if (NSMaxX(was) <= 1 && NSMaxX(frame) > 1) DPCheckTopReveal(self);
+}
+
 static void DPRoot_setFrame(NSView *self, SEL _cmd, NSRect frame) {
+    NSRect was = self.frame;
     DPCallOriginal(DPRoot_setFrame, self, frame);
+    if (NSMaxX(was) <= 1 && NSMaxX(frame) > 1) DPCheckTopReveal(DPFloatingOf(self));
     if (DPArcSidebar.on || DPGet(self, &DPRootKey)) DPApplyCorners();
 }
 static void DPRoot_setHidden(NSView *self, SEL _cmd, BOOL hidden) {
@@ -468,6 +561,13 @@ static void DPInstallArcSidebar(void) {
     DPHook(DPDiaBrowser, @selector(setWindow:), (IMP)DPBrowser_setWindow);
     DPHook(DPDiaSidebarHeader, @selector(layout), (IMP)DPHeader_layout);
     DPHook(DPDiaSidebarCorner, @selector(hitTest:), (IMP)DPCorner_hitTest);
+    DPHook(DPDiaFloatingSidebar, @selector(setFrame:), (IMP)DPFloat_setFrame);
+    DPHook(DPDiaFloatingSidebar, @selector(setHidden:), (IMP)DPFloat_setHidden);
+    Class overlay = objc_getClass("DPCommandBarOverlay");
+    if (overlay) {
+        DPHookClass(overlay, @selector(frameForPanelSize:), (IMP)DPOverlay_frameForPanelSize);
+        DPHookClass(overlay, @selector(viewDidMoveToSuperview), (IMP)DPOverlay_viewDidMoveToSuperview);
+    }
     DPHook(DPDiaSidebarContainerRoot, @selector(setFrame:), (IMP)DPRoot_setFrame);
     DPHook(DPDiaSidebarContainerRoot, @selector(setHidden:), (IMP)DPRoot_setHidden);
     DPOnLaunch(^{ DPApplyCorners(); });

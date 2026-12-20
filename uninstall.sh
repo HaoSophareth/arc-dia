@@ -8,7 +8,7 @@ if [ "${1:-}" = "--all" ]; then
   "$SUPPORT/bin/diapatch" uninstall --purge
 else
   rm -rf "$SUPPORT/local/ArcSidebar"
-  defaults write com.diapatches arcSidebar -bool NO
+  defaults write com.diapatches arcSidebar -bool NO; defaults write com.diapatches arcPeekButtons -bool NO
   "$SUPPORT/bin/diapatch" local build
 fi
 open -a Dia

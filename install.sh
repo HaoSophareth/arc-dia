@@ -17,12 +17,12 @@ fi
 
 echo "==> Adding the ArcSidebar tweak"
 mkdir -p "$SUPPORT/local/ArcSidebar"
-cp "$HERE/ArcSidebar/ArcSidebar.m" "$SUPPORT/local/ArcSidebar/"
+cp "$HERE"/ArcSidebar/*.m "$SUPPORT/local/ArcSidebar/"
 
 echo "==> Turning on the Arc-like settings"
 on()  { for k in "$@"; do defaults write com.diapatches "$k" -bool YES; done; }
 off() { for k in "$@"; do defaults write com.diapatches "$k" -bool NO; done; }
-on  localTweaks arcSidebar hideToolbar \
+on  localTweaks arcSidebar arcPeekButtons hideToolbar \
     commandBar commandBarHideTab commandBarShadow commandBarInteractive \
     hidePinnedTabBorder hidePinnedTabCard hideTabGroupBackground \
     pinnedTabCloseButton pinnedTabMinusButton

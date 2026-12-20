@@ -78,6 +78,22 @@ static void DPFocusAddress(NSWindow *window) {
     if (text) [window makeFirstResponder:text];
 }
 
+static NSMenuItem *DPMenuItemWithTitlePrefix(NSMenu *menu, NSString *prefix) {
+    for (NSMenuItem *item in menu.itemArray) {
+        if ([item.title hasPrefix:prefix] && item.action) return item;
+        NSMenuItem *found = item.submenu ? DPMenuItemWithTitlePrefix(item.submenu, prefix) : nil;
+        if (found) return found;
+    }
+    return nil;
+}
+
+static void DPOpenInDia(NSString *address) {
+    NSURL *url = [NSURL URLWithString:address];
+    if (!url) return;
+    [NSWorkspace.sharedWorkspace openURLs:@[url] withApplicationAtURL:NSBundle.mainBundle.bundleURL
+                            configuration:[NSWorkspaceOpenConfiguration configuration] completionHandler:nil];
+}
+
 static NSString *DPExtensionName(id info) {
     id name = DPValueForKey(info, @"name");
     return [name isKindOfClass:NSString.class] ? name : @"";
@@ -110,6 +126,19 @@ static NSMenu *DPExtensionsMenu(NSWindow *window) {
         [menu addItem:item];
     }
     if (!menu.numberOfItems) [menu addItemWithTitle:@"No Extensions" action:nil keyEquivalent:@""];
+    [menu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *manage = DPMenuItem(@"Manage Extensions…", ^{
+        [window makeKeyWindow];
+        NSMenuItem *dia = DPMenuItemWithTitlePrefix(NSApp.mainMenu, @"Manage Extensions");
+        NSInteger index = dia ? [dia.menu indexOfItem:dia] : -1;
+        if (index >= 0) [dia.menu performActionForItemAtIndex:index];
+        else DPOpenInDia(@"chrome://extensions");
+    });
+    manage.image = [NSImage imageWithSystemSymbolName:@"gearshape" accessibilityDescription:nil];
+    [menu addItem:manage];
+    NSMenuItem *store = DPMenuItem(@"Get More Extensions…", ^{ DPOpenInDia(@"https://chromewebstore.google.com"); });
+    store.image = [NSImage imageWithSystemSymbolName:@"plus" accessibilityDescription:nil];
+    [menu addItem:store];
     return menu;
 }
 

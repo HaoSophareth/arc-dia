@@ -514,9 +514,16 @@ static void DPPlaceNav(NSView *header, DPArcRow *row) {
     nav.hidden = NO;
     NSView *stack = nil;
     for (NSView *sub in header.subviews) if ([sub isKindOfClass:NSStackView.class]) { stack = sub; break; }
-    CGFloat b = 30, h = stack ? NSHeight(stack.frame) : 34;
-    CGFloat y = stack ? NSMinY(stack.frame) + round((h - b) / 2) : round((NSHeight(header.bounds) - b) / 2);
-    if (!header.isFlipped) y = NSHeight(header.bounds) - y - b;
+    CGFloat b = 30, y;
+    // Centre on the sidebar toggle (level with the window buttons), not on the stack, whose box is taller than its buttons.
+    NSView *toggle = DPFindView(stack, ^BOOL(NSView *view) { return [view isKindOfClass:NSControl.class] && NSHeight(view.frame) > 8; });
+    NSView *ref = toggle ?: stack;
+    if (ref) {
+        NSRect r = [header convertRect:ref.bounds fromView:ref];
+        y = round(NSMidY(r) - b / 2);
+    } else {
+        y = round((NSHeight(header.bounds) - b) / 2);
+    }
     NSRect frame = NSMakeRect(NSWidth(header.bounds) - DPRowInset - 3 * b, y, 3 * b, b);
     if (!NSEqualRects(nav.frame, frame)) nav.frame = frame;
 }

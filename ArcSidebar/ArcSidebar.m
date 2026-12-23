@@ -415,13 +415,35 @@ static void DPReleaseSidebar(void) {
     DPHoldTimer = nil;
 }
 
+// Where the pointer last touched a screen edge. Dia opens the sidebar a beat after the pointer reaches the left edge,
+// by which time the pointer may have moved right, so judge by where it has been, not only where it is now.
+static CFAbsoluteTime DPLastLeftEdge, DPLastTopEdge;
+static BOOL DPHidingOurselves;
+static NSTimer *DPEdgeTimer;
+
+static void DPTrackEdges(void) {
+    NSPoint mouse = NSEvent.mouseLocation;
+    for (NSScreen *screen in NSScreen.screens) {
+        NSRect f = screen.frame;
+        if (!NSPointInRect(mouse, NSInsetRect(f, -1, -1))) continue;
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        if (mouse.x - NSMinX(f) < 3) { DPLastLeftEdge = now; }
+        if (NSMaxY(f) - mouse.y < 3) DPLastTopEdge = now;
+        return;
+    }
+}
+
 static void DPCheckTopReveal(NSView *floating) {
     NSWindow *window = floating.window;
     if (!DPArcSidebar.on || !floating || !(window.styleMask & NSWindowStyleMaskFullScreen)) return;
     NSPoint mouse = NSEvent.mouseLocation;
     if (mouse.x - NSMinX(window.screen.frame) < 40) return;  // At the left edge: that's how it should open.
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - DPLastLeftEdge < 1.0) return;  // It was just at the left edge: an Arc-style open.
+    BOOL atTop = NSMaxY(window.screen.frame) - mouse.y < 3;
+    if (!atTop && now - DPLastTopEdge > 1.0) return;  // Not a top-of-screen reveal (shortcut, Dia itself): leave it to Dia.
     if (DPHeldSidebar && DPHeldSidebar != floating) DPReleaseSidebar();
-    if (!floating.hidden) { DPSet(floating, &DPWeHidKey, @YES); floating.hidden = YES; }
+    if (!floating.hidden) { DPSet(floating, &DPWeHidKey, @YES); DPHidingOurselves = YES; floating.hidden = YES; DPHidingOurselves = NO; }
     DPHeldSidebar = floating;
     __block BOOL wasOut = NO;
     [DPHoldTimer invalidate];
@@ -438,12 +460,31 @@ static void DPCheckTopReveal(NSView *floating) {
 
 // Dia shows the sidebar again a moment after it slides in, so keep it hidden while we hold it.
 static void DPFloat_setHidden(NSView *self, SEL _cmd, BOOL hidden) {
+    if (hidden && !DPHidingOurselves && self == DPHeldSidebar && DPGet(self, &DPWeHidKey)) {
+        // Dia is putting it away itself: stop holding it, and don't show it again on the way out.
+        DPSet(self, &DPWeHidKey, nil);
+        DPReleaseSidebar();
+    }
     if (!hidden && self == DPHeldSidebar) hidden = YES;
     DPCallOriginal(DPFloat_setHidden, self, hidden);
 }
 
+// In full screen a full-screen video (or any page in element full screen) is drawn above the floating sidebar, so it
+// slides out behind the video and can't be seen. Put it back on top of its siblings whenever it comes out.
+static void DPRaiseSidebar(NSView *floating) {
+    NSView *parent = floating.superview;
+    if (!parent) return;
+    // Only while a video (or page) is in element full screen: Dia then lifts the page pane out of the content container
+    // to sit beside the sidebar. Otherwise leave the stacking alone, or the sidebar covers the address panel.
+    BOOL video = NO;
+    for (NSView *v in parent.subviews) if (v != floating && DPIsKind(v, "ContentPane.ContentPaneView")) { video = YES; break; }
+    floating.wantsLayer = YES;
+    floating.layer.zPosition = video ? 1000 : 0;
+}
+
 static void DPFloat_setFrame(NSView *self, SEL _cmd, NSRect frame) {
     NSRect was = self.frame;
+    if (NSMaxX(was) <= 1 && NSMaxX(frame) > 1 && (self.window.styleMask & NSWindowStyleMaskFullScreen)) DPRaiseSidebar(self);
     DPCallOriginal(DPFloat_setFrame, self, frame);
     if (NSMaxX(was) <= 1 && NSMaxX(frame) > 1) DPCheckTopReveal(self);
 }
@@ -607,6 +648,12 @@ static void DPInstallArcSidebar(void) {
     DPHook(DPDiaSidebarContainerRoot, @selector(setFrame:), (IMP)DPRoot_setFrame);
     DPHook(DPDiaSidebarContainerRoot, @selector(setHidden:), (IMP)DPRoot_setHidden);
     DPOnLaunch(^{ DPApplyCorners(); });
+    // Local tweaks can load after launch has finished, when DPOnLaunch never fires: start the edge tracker directly.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (DPEdgeTimer) return;
+        DPEdgeTimer = [NSTimer timerWithTimeInterval:0.05 repeats:YES block:^(NSTimer *timer) { DPTrackEdges(); }];
+        [NSRunLoop.mainRunLoop addTimer:DPEdgeTimer forMode:NSRunLoopCommonModes];
+    });
 }
 
 DP_PATCH(DPArcSidebar) {

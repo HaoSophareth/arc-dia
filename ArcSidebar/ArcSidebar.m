@@ -281,6 +281,8 @@ static NSRect DPOverlay_frameForPanelSize(NSView *self, SEL _cmd, NSSize size) {
 static void DPOverlay_viewDidMoveToSuperview(NSView *self, SEL _cmd) {
     DPCallOriginal(DPOverlay_viewDidMoveToSuperview, self);
     if (!self.superview && self == DPAnchoredOverlay) DPAnchoredOverlay = nil;
+    // Keep the address panel above the sidebar, which is raised over full screen videos.
+    if (self.superview) { self.wantsLayer = YES; self.layer.zPosition = 2000; }
 }
 
 // The address pill under the header, with copy link and extensions inside it.
@@ -440,7 +442,8 @@ static void DPCheckTopReveal(NSView *floating) {
     if (mouse.x - NSMinX(window.screen.frame) < 40) return;  // At the left edge: that's how it should open.
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (now - DPLastLeftEdge < 1.0) return;  // It was just at the left edge: an Arc-style open.
-    BOOL atTop = NSMaxY(window.screen.frame) - mouse.y < 3;
+    // Dia opens it as soon as the pointer enters the menu bar band at the top, before it reaches the very edge.
+    BOOL atTop = NSMaxY(window.screen.frame) - mouse.y < 40;
     if (!atTop && now - DPLastTopEdge > 1.0) return;  // Not a top-of-screen reveal (shortcut, Dia itself): leave it to Dia.
     if (DPHeldSidebar && DPHeldSidebar != floating) DPReleaseSidebar();
     if (!floating.hidden) { DPSet(floating, &DPWeHidKey, @YES); DPHidingOurselves = YES; floating.hidden = YES; DPHidingOurselves = NO; }
@@ -480,6 +483,16 @@ static void DPRaiseSidebar(NSView *floating) {
     for (NSView *v in parent.subviews) if (v != floating && DPIsKind(v, "ContentPane.ContentPaneView")) { video = YES; break; }
     floating.wantsLayer = YES;
     floating.layer.zPosition = video ? 1000 : 0;
+}
+
+// Raising it only changes what is drawn: clicks still go to the full screen page, which sits after the sidebar among
+// their siblings. Let clicks over the raised sidebar fall through the page to the sidebar.
+static NSView *DPPane_hitTest(NSView *self, SEL _cmd, NSPoint point) {
+    for (NSView *v in self.superview.subviews) {
+        if (v == self || !DPIsKind(v, DPDiaFloatingSidebar)) continue;
+        if (!v.hidden && v.layer.zPosition > 0 && NSPointInRect(point, v.frame)) return nil;
+    }
+    return DPCallOriginal(DPPane_hitTest, self, point);
 }
 
 static void DPFloat_setFrame(NSView *self, SEL _cmd, NSRect frame) {
@@ -640,6 +653,7 @@ static void DPInstallArcSidebar(void) {
     DPHook(DPDiaSidebarCorner, @selector(hitTest:), (IMP)DPCorner_hitTest);
     DPHook(DPDiaFloatingSidebar, @selector(setFrame:), (IMP)DPFloat_setFrame);
     DPHook(DPDiaFloatingSidebar, @selector(setHidden:), (IMP)DPFloat_setHidden);
+    DPHook("ContentPane.ContentPaneView", @selector(hitTest:), (IMP)DPPane_hitTest);
     Class overlay = objc_getClass("DPCommandBarOverlay");
     if (overlay) {
         DPHookClass(overlay, @selector(frameForPanelSize:), (IMP)DPOverlay_frameForPanelSize);

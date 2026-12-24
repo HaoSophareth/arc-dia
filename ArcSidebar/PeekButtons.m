@@ -247,6 +247,17 @@ static void DPInstallArcPeekButtons(void) {
     [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
         if (!DPArcPeekButtons.on) return;
         for (NSView *host in DPFindViews(DPPeekHostViewName())) DPPlacePeekButtons(host);
+        // A split made from a Peek is laid out while its new pane is still in the Peek, so the strip and bars are
+        // judged too early. When the number of panes changes, check again for a moment while it settles.
+        static NSUInteger lastPanes, settle;
+        NSUInteger panes = 0;
+        for (NSView *pane in DPFindViews(DPDiaContentPane)) if (!pane.hiddenOrHasHiddenAncestor && !DPInPeek(pane)) panes++;
+        if (panes != lastPanes) { lastPanes = panes; settle = 8; }
+        if (settle) {
+            settle--;
+            for (NSView *drop in DPFindViews("_TtC15TabPresentation24TabPaneDropContainerView")) DPCollapseSplitStrip(drop);
+            DPSyncSplitBars();
+        }
         }];
 }
 
